@@ -429,56 +429,53 @@ void Camera::CapturePhoto() {
     int attempts = 0;
     const int maxAttempts = 5;
     PhotoExifData.header = NULL;
-    do {
+    while (attempts < maxAttempts && !CameraCaptureSuccess) {
+      attempts++;
       log->AddEvent(LogLevel_Info, F("Taking photo..."));
 
       FrameBuffer = esp_camera_fb_get();
       if (!FrameBuffer) {
-        CameraCaptureFailedCounter++;
-        log->AddEvent(LogLevel_Error, F("Camera capture failed! photo. Attempt: "), String(CameraCaptureFailedCounter));
-        if (true == CameraFlashEnable) {
-          SetFlashStatus(false);
-        }
-        xSemaphoreGive(frameBufferSemaphore);  // Release semaphore before returning
-        return;
+        log->AddEvent(LogLevel_Error, F("Camera capture failed! photo. Attempt: "), String(attempts));
+        continue;
       }
 
-      char buf[150] = { '\0' };
-      uint8_t ControlFlag = (uint8_t)FrameBuffer->buf[15];
-      sprintf(buf, "The picture has been saved. Size: %d bytes, Photo resolution: %zu x %zu", FrameBuffer->len, FrameBuffer->width, FrameBuffer->height);
-      log->AddEvent(LogLevel_Info, buf);
-
-      if (ControlFlag != 0x00) {
-        log->AddEvent(LogLevel_Error, "Camera capture failed! flag: " + String(ControlFlag, HEX));
-        FrameBuffer->len = 0;
-
-      } else {
-        log->AddEvent(LogLevel_Info, F("Photo OK! "), String(ControlFlag, HEX));
-        CameraCaptureFailedCounter = 0;
-
-        /* generate exif header */
-        update_exif_from_cfg(imageExifRotation);
-        get_exif_header(FrameBuffer, &PhotoExifData.header, &PhotoExifData.len);
-        PhotoExifData.offset = get_jpeg_data_offset(FrameBuffer);
-        CameraCaptureSuccess = true;
-        
-        if (PhotoExifData.header != NULL) {
-          log->AddEvent(LogLevel_Info, F("Exif header OK! Len: "), String(PhotoExifData.len));
-        } else {
-          log->AddEvent(LogLevel_Error, F("Exif header failed! "), String(PhotoExifData.len));
-        }
-      }
-
-      attempts++;
-      if (FrameBuffer->len <= 100) {
+      if (!FrameBuffer->buf || FrameBuffer->len <= 100) {
+        log->AddEvent(LogLevel_Warning, F("Camera returned a short photo. Attempt: "), String(attempts));
         esp_camera_fb_return(FrameBuffer);
         FrameBuffer = NULL;
+        continue;
       }
-      if (attempts >= maxAttempts) {
-        log->AddEvent(LogLevel_Error, F("Failed to capture a valid photo after max attempts"));
-        break;
+
+      uint8_t ControlFlag = FrameBuffer->buf[15];
+      if (ControlFlag != 0x00) {
+        log->AddEvent(LogLevel_Error, "Camera capture failed! flag: " + String(ControlFlag, HEX));
+        esp_camera_fb_return(FrameBuffer);
+        FrameBuffer = NULL;
+        continue;
+
       }
-    } while ((FrameBuffer != NULL) && (FrameBuffer->len <= 100));
+      char buf[150] = { '\0' };
+      snprintf(buf, sizeof(buf), "The picture has been saved. Size: %u bytes, Photo resolution: %u x %u", (unsigned)FrameBuffer->len, (unsigned)FrameBuffer->width, (unsigned)FrameBuffer->height);
+      log->AddEvent(LogLevel_Info, buf);
+      log->AddEvent(LogLevel_Info, F("Photo OK! "), String(ControlFlag, HEX));
+      CameraCaptureFailedCounter = 0;
+
+      /* generate exif header */
+      update_exif_from_cfg(imageExifRotation);
+      get_exif_header(FrameBuffer, &PhotoExifData.header, &PhotoExifData.len);
+      PhotoExifData.offset = get_jpeg_data_offset(FrameBuffer);
+      CameraCaptureSuccess = true;
+        
+      if (PhotoExifData.header != NULL) {
+        log->AddEvent(LogLevel_Info, F("Exif header OK! Len: "), String(PhotoExifData.len));
+      } else {
+        log->AddEvent(LogLevel_Error, F("Exif header failed! "), String(PhotoExifData.len));
+      }
+    }
+    if (!CameraCaptureSuccess) {
+      CameraCaptureFailedCounter++;
+      log->AddEvent(LogLevel_Error, F("Failed to capture a valid photo after max attempts"));
+    }
 
     /* Disable flash */
     if (true == CameraFlashEnable) {
